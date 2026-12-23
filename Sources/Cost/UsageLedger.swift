@@ -517,12 +517,13 @@ final class UsageLedger {
     }
 
     private static func readAliases(source: Source, database: OpaquePointer) throws -> [String: String] {
-        // Only OpenCode emits alternate fingerprints. Older builds created one redundant self-alias
-        // for every Claude and Codex event; avoiding those tables here keeps 5-minute refreshes from
-        // scanning hundreds of thousands of inert rows while leaving the historical archive untouched.
-        guard source == .openCode else { return [:] }
-        let statement = try statement(database,
-                                      "SELECT alias_id, record_id FROM event_aliases WHERE source=? AND alias_id<>record_id")
+        // T3 profiles can refer to pre-upgrade Antigravity CLI identities.
+        // Claude and Codex never emit aliases, so skip their large legacy tables.
+        guard source == .openCode || source == .antigravity else { return [:] }
+        let statement = try statement(database, """
+            SELECT alias_id, record_id FROM event_aliases WHERE source=?1
+            UNION ALL SELECT record_id, record_id FROM usage_events WHERE source=?1
+            """)
         defer { sqlite3_finalize(statement) }
         try bind(source.rawValue, at: 1, to: statement)
         var aliases: [String: String] = [:]
