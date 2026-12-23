@@ -1,3 +1,4 @@
+#if !MANUAL_UPDATES_ONLY
 import AppKit
 import Sparkle
 import SwiftUI
@@ -32,3 +33,4 @@ final class UpdaterController: ObservableObject {
         controller.checkForUpdates(nil)
     }
 }
+#endif

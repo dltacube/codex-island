@@ -17,12 +17,6 @@ MACOS_DIR="$CONTENTS/MacOS"
 RES_DIR="$CONTENTS/Resources"
 FRAMEWORKS_DIR="$CONTENTS/Frameworks"
 
-# Sparkle framework is vendored under Vendor/Sparkle. The setup script is a
-# no-op once it's in place, so it's safe to run on every build.
-./scripts/setup-sparkle.sh
-SPARKLE_DIR="Vendor/Sparkle"
-SPARKLE_FW="$SPARKLE_DIR/Sparkle.framework"
-
 # Public EdDSA key embedded in Info.plist as SUPublicEDKey. The PUBLIC half
 # of the keypair is safe to commit — it's meant to ship inside distributed
 # apps so Sparkle can verify update signatures. The matching PRIVATE key is
@@ -32,7 +26,7 @@ SPARKLE_FW="$SPARKLE_DIR/Sparkle.framework"
 # changing it strands them.
 SU_PUBLIC_KEY="bz1gwLBKgIL/Y7OO23o3gaMNIeTpvv/C90F9inr9Quo="
 
-SU_FEED_URL="${SU_FEED_URL:-https://github.com/ericjypark/codex-island/releases/latest/download/appcast.xml}"
+SU_FEED_URL="${SU_FEED_URL-https://github.com/ericjypark/codex-island/releases/latest/download/appcast.xml}"
 
 rm -rf "$BUILD_DIR"
 mkdir -p "$MACOS_DIR" "$RES_DIR" "$FRAMEWORKS_DIR"
@@ -48,8 +42,13 @@ cp ./Resources/CodexIsland.icns "$RES_DIR/CodexIsland.icns"
 cp ./scripts/recover-claude-usage.sh "$RES_DIR/recover-claude-usage.sh"
 find ./Resources -maxdepth 1 -type d -name '*.lproj' -exec cp -R {} "$RES_DIR/" \;
 
-# Embed Sparkle.framework. -a preserves the symlinks inside Versions/.
-cp -a "$SPARKLE_FW" "$FRAMEWORKS_DIR/Sparkle.framework"
+if [[ -n "$SU_FEED_URL" ]]; then
+  ./scripts/setup-sparkle.sh
+  cp -a Vendor/Sparkle/Sparkle.framework "$FRAMEWORKS_DIR/Sparkle.framework"
+  update_flags=(-F Vendor/Sparkle -framework Sparkle -Xlinker -rpath -Xlinker "@executable_path/../Frameworks")
+else
+  update_flags=(-D MANUAL_UPDATES_ONLY)
+fi
 
 SWIFT_SOURCES=$(find Sources -name '*.swift' | sort)
 
@@ -66,12 +65,10 @@ for arch_pair in "arm64:$ARM64_BIN" "x86_64:$X86_64_BIN"; do
     -target "${arch}-apple-macos${DEPLOYMENT_TARGET}" \
     -O \
     -parse-as-library \
-    -F "$SPARKLE_DIR" \
+    "${update_flags[@]}" \
     -framework SwiftUI \
     -framework AppKit \
     -framework ServiceManagement \
-    -framework Sparkle \
-    -Xlinker -rpath -Xlinker "@executable_path/../Frameworks" \
     -o "$out" \
     $SWIFT_SOURCES
 done
@@ -103,6 +100,14 @@ cat > "$CONTENTS/Info.plist" <<EOF
 </dict>
 </plist>
 EOF
+
+if [[ -z "$SU_FEED_URL" ]]; then
+  plutil -remove SUFeedURL "$CONTENTS/Info.plist"
+  plutil -replace SUEnableAutomaticChecks -bool false "$CONTENTS/Info.plist"
+  codesign --force --sign - --timestamp=none "$APP_DIR"
+  echo "✓ built $APP_DIR ($VERSION, manual updates only)"
+  exit 0
+fi
 
 # Ad-hoc sign Sparkle's embedded XPC services first (they're inside the
 # framework bundle), then the framework itself. The outer .app gets re-signed

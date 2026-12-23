@@ -68,5 +68,8 @@ unpublished. Useful for testing the prompt flow before tagging.
 
 ## Disabling the feature for a build
 
-Set `SU_FEED_URL=` (empty) before running `build.sh`. Sparkle will still load
-but won't have a feed to poll.
+Run `SU_FEED_URL= ./build.sh` followed by `bash scripts/test-manual-build.sh`.
+An explicitly empty feed compiles out updater startup and Settings controls,
+omits the Sparkle framework and feed, and disables automatic checks. Existing
+Sparkle preferences cannot turn updates back on in this binary. Keep the
+variable unset for normal distribution builds with the upstream feed.

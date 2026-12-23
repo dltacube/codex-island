@@ -106,3 +106,28 @@ verification through the installed application.
 Quota connections and credential ownership: [[file:docs/PROVIDERS.md][provider contracts]].
 Local token persistence: [[file:docs/USAGE-HISTORY.md][history rules]].
 Distribution and update integrity: [[file:docs/SPARKLE.md][Sparkle]].
+
+* Manual-update integration
+
+Build with =SU_FEED_URL= ./build.sh= (empty environment value). The
+=MANUAL_UPDATES_ONLY= compiler flag excludes the controller, startup call and
+Settings controls. The bundle has no feed or Sparkle dependency. Run
+=bash scripts/test-manual-build.sh= with the built or installed app path.
+The normal distribution path keeps the signed feed when the variable is unset.
+Keep the bundle identifier and install location stable for preferences and
+login. Before replacement, save the current app and use SQLite backup for
+the history database. To roll back, quit and restore the saved app. Preserve
+the current ledger, including later captures. Restoring an upstream build
+can also restore automatic updates.
+
+=PeekWindowPreferenceStore= owns per-provider compact choices. Settings
+edits them and the island and alerts consume them. Monthly credit alerts
+remain independent. See =Tests/PeekWindowPreferenceTests.swift= and
+=Tests/EnterpriseUsageTests.swift=. The AX worker retains registered geometry
+notifications on failed reads until a successful snapshot or context change.
+=Tests/FullscreenAccessibilityTests.swift= covers repeated timeouts.
+
+=CostStore= and =WeeklyCardHistoryStore= use =UsageLedger= file state for
+incremental Claude and Codex scans. T3 copies keep per-rollout ordinals.
+Run =bash scripts/run-tests.sh= for migration, cross-file deduplication,
+T3 aliases, retained counts, placement and provider tests.

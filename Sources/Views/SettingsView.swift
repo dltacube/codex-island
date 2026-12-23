@@ -26,7 +26,9 @@ struct SettingsView: View {
     @ObservedObject private var usage = UsageStore.shared
     @ObservedObject private var cost = CostStore.shared
     @ObservedObject private var currencyStore = CurrencyStore.shared
+    #if !MANUAL_UPDATES_ONLY
     @ObservedObject private var updater = UpdaterController.shared
+    #endif
 
     @AppStorage("Settings.activeTab") private var activeTabRaw: String = SettingsTab.general.rawValue
     @State private var recoveryPresented = false
@@ -158,7 +160,9 @@ struct SettingsView: View {
             }
             .padding(.horizontal, 14)
             alertsSection
+            #if !MANUAL_UPDATES_ONLY
             updatesSection
+            #endif
         }
     }
 
@@ -513,6 +517,7 @@ struct SettingsView: View {
         }
     }
 
+    #if !MANUAL_UPDATES_ONLY
     private var updatesSection: some View {
         VStack(alignment: .leading, spacing: 0) {
             sectionLabel("Updates")
@@ -535,6 +540,8 @@ struct SettingsView: View {
         .padding(.top, 14)
         .padding(.bottom, 6)
     }
+
+    #endif
 
     private var languagePicker: some View {
         Picker("", selection: languageSelection) {

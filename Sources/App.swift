@@ -95,8 +95,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // recompute sees whatever values the first refresh has produced.
         AlertEngine.shared.start()
 
+        #if !MANUAL_UPDATES_ONLY
         // Touch the shared updater so Sparkle starts its background scheduler.
         _ = UpdaterController.shared
+        #endif
     }
 
     /// Pin the app to the run loop until the user explicitly quits.
