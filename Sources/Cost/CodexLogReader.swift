@@ -9,10 +9,12 @@ import Foundation
 ///     accumulating `total_token_usage`, which is a known footgun for
 ///     forked sessions
 ///
-/// Per-file parse results are memoized in `~/Library/Caches/.../codex-parse-cache.v1.json`
-/// keyed by (path, mtime, size). Between two 5/15/30-minute polls almost no
-/// rollout file has changed, so the steady-state refresh skips re-parsing.
+/// Normal app refreshes retain only hashed (path, mtime, size) watermarks in the
+/// usage ledger and parse rollout files whose watermark changed. The former JSON
+/// cache is read once as migration input when available; refreshes never rewrite it.
 enum CodexLogReader {
+    /// Full-scan compatibility path used by parser tests. Normal app refreshes
+    /// use `incrementalScan` below.
     static func scan(lookbackDays: Int? = 30, root: URL? = nil) -> [TokenEvent] {
         let roots = root.map { [$0] } ?? T3LogRoots().codex(including: sessionsRoot())
         return scan(lookbackDays: lookbackDays, roots: roots, useCache: root == nil)
@@ -55,6 +57,57 @@ enum CodexLogReader {
             }
         )
         return out
+    }
+
+    static func incrementalScan(
+        context: UsageScanContext,
+        lookbackDays: Int? = nil,
+        root: URL? = nil
+    ) -> UsageSourceScan {
+        let roots = root.map { [$0] } ?? T3LogRoots().codex(including: sessionsRoot())
+        return incrementalScan(context: context, lookbackDays: lookbackDays, roots: roots, useLegacyCache: root == nil)
+    }
+
+    static func incrementalScan(
+        context: UsageScanContext, lookbackDays: Int? = nil, roots: [URL], useLegacyCache: Bool = false
+    ) -> UsageSourceScan {
+        let cutoff = lookbackDays.map { Date().addingTimeInterval(-Double($0) * 86400) } ?? .distantPast
+        let walk = LogParseCache.incrementalWalk(
+            roots: roots,
+            cutoff: cutoff,
+            cacheFilename: "codex-parse-cache.v1.json",
+            cacheVersion: cacheVersion,
+            context: context,
+            useLegacyCache: useLegacyCache,
+            fileFilter: { $0.lastPathComponent.hasPrefix("rollout-") },
+            parse: parseFile(at:)
+        )
+        var occurrences: [String: Int] = [:]
+        var currentFile: URL?
+        var seen = Set<String>()
+        let events = walk.changed.compactMap { event, file, state -> TokenEvent? in
+            guard event.timestamp >= cutoff else { return nil }
+            if currentFile != file {
+                currentFile = file
+                occurrences.removeAll(keepingCapacity: true)
+            }
+            let id = LogParseCache.recordID(file: file, timestamp: event.timestamp, occurrences: &occurrences)
+            guard seen.insert(id).inserted else { return nil }
+            var token = TokenEvent(
+                provider: .codex,
+                timestamp: event.timestamp,
+                model: event.model,
+                inputTokens: event.inputTokens,
+                outputTokens: event.outputTokens,
+                cacheCreationTokens: 0,
+                cacheReadTokens: event.cacheReadTokens,
+                recordID: id
+            )
+            token.sourceFileIdentity = state.identity
+            return token
+        }
+        return UsageSourceScan(events: events, files: walk.files,
+                               changedFileIdentities: walk.changedFileIdentities, isComplete: walk.isComplete)
     }
 
     private static func sessionsRoot() -> URL {
