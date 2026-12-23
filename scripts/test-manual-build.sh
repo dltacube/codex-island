@@ -5,7 +5,8 @@ app=${1:-build/CodexIsland.app}
 plist="$app/Contents/Info.plist"
 binary="$app/Contents/MacOS/CodexIsland"
 codesign --verify --deep --strict "$app"
-lipo -verify_arch arm64 x86_64 "$binary"
+arches=$(lipo -archs "$binary")
+[[ "$arches" == "x86_64 arm64" || "$arches" == "arm64 x86_64" ]]
 [[ $(plutil -extract CFBundleIdentifier raw "$plist") == dev.codexisland.CodexIsland ]]
 [[ $(plutil -extract CFBundleVersion raw "$plist") == "$(cat VERSION)" ]]
 [[ $(plutil -extract CFBundleShortVersionString raw "$plist") == "$(cat VERSION)" ]]
