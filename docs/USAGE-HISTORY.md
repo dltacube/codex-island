@@ -32,6 +32,8 @@ timestamp, and repeated-timestamp ordinal. OpenCode's existing duplicate-call
 fingerprints are retained as aliases so a surviving fork does not recount an
 already saved call. Primary record identities are not duplicated as self-alias
 rows, and legacy Claude/Codex self-alias rows are not scanned during refresh.
+OpenCode and Antigravity look up saved primary IDs alongside aliases so T3
+shadow copies and older CLI records converge on the same saved call.
 Claude retains each stable record's per-file token vector alongside the file
 watermark. Streaming repeats use a real recorded row whose counts dominate the
 earlier row across changed and unchanged files, never a synthesized sum of
