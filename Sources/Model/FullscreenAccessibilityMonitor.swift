@@ -190,7 +190,8 @@ final class FullscreenAccessibilityWorker: @unchecked Sendable {
         }
         if plan.removals == nil {
             guard canContinue() else { return .incomplete }
-            guard let windows = session.windows() else { return .complete(false) }
+            // A timeout is not an empty snapshot. Keep this session's live observers.
+            guard let windows = session.windows() else { return .complete(hasGeometryObservers) }
             let names = [kAXResizedNotification, kAXMovedNotification,
                          kAXUIElementDestroyedNotification, kAXWindowMiniaturizedNotification,
                          kAXWindowDeminiaturizedNotification]
@@ -217,9 +218,13 @@ final class FullscreenAccessibilityWorker: @unchecked Sendable {
             if session.add(element, notification: name) { registrations.append((element, name)) }
             plan.additionIndex += 1
         }
-        return .complete(registrations.contains {
+        return .complete(hasGeometryObservers)
+    }
+
+    private var hasGeometryObservers: Bool {
+        registrations.contains {
             $0.1 == kAXResizedNotification || $0.1 == kAXMovedNotification
-        })
+        }
     }
 
 }

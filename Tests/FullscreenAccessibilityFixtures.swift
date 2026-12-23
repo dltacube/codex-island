@@ -71,6 +71,11 @@ final class FakeAccessibilitySession: FullscreenAccessibilitySession, @unchecked
     var removals: Int { lock.withLock { removalsStorage } }
     var allCallsOffMain: Bool { lock.withLock { offMain } }
     func fire() { callback?() }
+    private var unavailable = false
+    var readFails: Bool {
+        get { lock.withLock { unavailable } }
+        set { lock.withLock { unavailable = newValue } }
+    }
     func windows() -> [AXUIElement]? {
         let delay = lock.withLock {
             readsStorage += 1
@@ -78,7 +83,7 @@ final class FakeAccessibilitySession: FullscreenAccessibilitySession, @unchecked
             return delayStorage
         }
         if delay > 0 { Thread.sleep(forTimeInterval: delay) }
-        return windowList
+        return readFails ? nil : windowList
     }
     func add(_ element: AXUIElement, notification: String) -> Bool {
         lock.withLock {

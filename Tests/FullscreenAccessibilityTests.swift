@@ -37,6 +37,11 @@ struct FullscreenAccessibilityTests {
         check(await update(initial), "Supported geometry notifications attach")
         check(first.registrations.count == 8, "Application and first window notifications register")
         check(first.allCallsOffMain && factory.allCallsOffMain, "Observer creation and AX messaging run off the main thread")
+        first.readFails = true
+        check(await update(initial), "Timeout retains geometry support")
+        check(await update(initial), "Repeated timeout preserves suppression without polling")
+        check(first.registrations.count == 8 && first.removals == 0, "Timeout keeps observers intact")
+        first.readFails = false
         let oldWindow = first.windowList[0]
         first.windowList = [AXUIElementCreateApplication(789)]
         check(await update(initial), "Window replacement reconciles supported notifications")

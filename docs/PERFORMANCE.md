@@ -64,6 +64,7 @@ require another external event. Completed work returns to the sleeping run loop.
 notifications remain attached while the foreground app has no windows.
 Callback contexts remain owned until their observers detach; request and
 observation revisions reject stale results and callbacks after context changes.
+A failed AX window list read retains existing geometry observers for the same app. A successful empty list clears them. The worker fixture exercises repeated failures followed by replacement and removal.
 Rechecks keep the current borderless suppression and reuse registrations while
 the foreground process and selected display are unchanged. A context change
 clears that result before observing the new context; delayed replies are checked
