@@ -24,6 +24,10 @@ swiftc -parse-as-library -o "$OUT_DIR/display-number-tests" \
   Sources/Theme/DisplayNumber.swift Tests/DisplayNumberTests.swift
 "$OUT_DIR/display-number-tests"
 
+swiftc -parse-as-library -o "$OUT_DIR/wheel-swipe-tests" \
+  Sources/Window/WheelSwipe.swift Tests/WheelSwipeTests.swift
+"$OUT_DIR/wheel-swipe-tests"
+
 swiftc -parse-as-library -o "$OUT_DIR/currency-tests" \
   Sources/Theme/DisplayNumber.swift \
   Sources/Model/CurrencyStore.swift \
@@ -104,6 +108,15 @@ swiftc \
   Tests/CodexWindowRoutingTests.swift
 
 "$OUT_DIR/codex-window-routing-tests"
+
+swiftc -parse-as-library -o "$OUT_DIR/claude-fable-usage-tests" \
+  Sources/Model/UsageDisplayModeStore.swift \
+  Sources/Usage/AppUsage.swift \
+  Sources/Usage/ClaudeCredentials.swift \
+  Sources/Usage/CodexResetCredits.swift \
+  Sources/Usage/UsageFetcher.swift \
+  Tests/ClaudeFableUsageTests.swift
+"$OUT_DIR/claude-fable-usage-tests"
 
 swiftc \
   -parse-as-library \
@@ -200,6 +213,7 @@ swiftc \
   Sources/Cost/TokenEvent.swift \
   Sources/Cost/LocalCostScan.swift \
   Sources/Cost/ProtobufFields.swift \
+  Sources/Cost/T3LogRoots.swift Sources/Cost/UsageLedger.swift \
   Sources/Cost/AntigravityLogReader.swift \
   Sources/Cost/GrokLogReader.swift \
   Sources/Cost/LogParseCache.swift \
@@ -224,6 +238,8 @@ swiftc \
   Tests/ProviderSessionRecoveryTests.swift
 
 "$OUT_DIR/provider-session-recovery-tests"
+
+bash scripts/test-muse.sh
 
 bash scripts/test-weekly-card.sh
 bash scripts/test-usage-ledger.sh

@@ -63,10 +63,12 @@ final class AlertEngine: ObservableObject {
         let threshold: Threshold
         let resetAt: Date?
         var windowKind: UsageWindow = .fiveHour
+        var metricID: String?
     }
 
     private var crossings: Set<CrossingKey> = []
     private var warmedUp = false
+    private var museWarmedUp = false
     private var subs: Set<AnyCancellable> = []
 
     private init() {}
@@ -118,9 +120,10 @@ final class AlertEngine: ObservableObject {
             preference: preferences.preference(for: .claude), visible: visibility.claudeVisible)
         + AlertDecision.legacyInputs(provider: .codex, usage: usage.codex,
             preference: preferences.preference(for: .codex), visible: visibility.codexVisible)
-        + [IslandProvider.grok, .antigravity].map { provider in
-            AlertDecision.WindowInput(provider: provider, visible: visibility.selected.contains(provider),
-                window: ProviderConnectionStore.shared.primary(provider)?.window ?? .unknown)
+        + IslandProvider.allCases.filter { !$0.usesLegacyUsage }.map { provider in
+            let limit = ProviderConnectionStore.shared.primary(provider)
+            return AlertDecision.WindowInput.connected(provider: provider, visible: visibility.selected.contains(provider),
+                usage: ProviderConnectionStore.shared.snapshot(provider), limit: limit)
         }
 
         // Severity drives the silhouette tint and is always computed: a
@@ -148,6 +151,7 @@ final class AlertEngine: ObservableObject {
             // for windows that were already above threshold while disabled.
             crossings.removeAll()
             warmedUp = false
+            museWarmedUp = false
             return
         }
 
@@ -163,8 +167,14 @@ final class AlertEngine: ObservableObject {
             inputs: inputs,
             warning: warning,
             critical: critical,
-            warmedUp: warmedUp
+            warmedUp: warmedUp,
+            warmingProviders: museWarmedUp ? [] : [.muse]
         )
+        // Connected fetches finish independently of UsageStore.lastUpdated.
+        // Only Muse's own usable reading can establish its startup baseline.
+        if inputs.contains(where: { $0.provider == .muse && $0.visible && $0.window.hasPercentageReading }) {
+            museWarmedUp = true
+        }
         crossings = result.next
         if !warmedUp {
             warmedUp = true
@@ -185,6 +195,7 @@ final class AlertEngine: ObservableObject {
     func prepareForPreview() {
         crossings.removeAll()
         warmedUp = true
+        museWarmedUp = true
     }
 
     private func isPulseSuppressed() -> Bool {
@@ -213,6 +224,16 @@ enum AlertDecision {
         let visible: Bool
         let window: WindowUsage
         var windowKind: UsageWindow = .fiveHour
+        var metricID: String?
+
+        static func connected(provider: AlertEngine.Provider, visible: Bool,
+                              usage: ConnectedUsage, limit: ConnectedLimit?) -> Self {
+            Self(provider: provider, visible: visible, window: limit?.window ?? .unknown,
+                 windowKind: limit?.kind == .weekly ? .weekly : .fiveHour,
+                 metricID: limit.map { usage.historyKey(provider: provider, limit: $0) })
+        }
+
+        var permitsResetlessCrossings: Bool { provider == .muse || windowKind == .monthly }
     }
 
     static func legacyInputs(provider: IslandProvider, usage: AppUsage,
@@ -270,27 +291,29 @@ enum AlertDecision {
         inputs: [WindowInput],
         warning: Int,
         critical: Int,
-        warmedUp: Bool
+        warmedUp: Bool,
+        warmingProviders: Set<AlertEngine.Provider> = []
     ) -> CrossingsEvalResult {
         var next = previous
 
         for input in inputs {
             if let currentReset = input.window.resetAt {
                 next = Set(next.compactMap { key in
-                    guard key.provider == input.provider, key.windowKind == input.windowKind else { return key }
-                    if input.windowKind == .monthly, key.resetAt == nil {
+                    guard key.provider == input.provider, key.windowKind == input.windowKind,
+                          key.metricID == input.metricID else { return key }
+                    if input.permitsResetlessCrossings, key.resetAt == nil {
                         let bound = key.threshold == .warning ? warning : critical
                         guard input.window.hasPercentageReading, input.window.percentInt >= bound else { return nil }
                         return AlertEngine.CrossingKey(provider: key.provider, threshold: key.threshold,
-                                                       resetAt: currentReset, windowKind: key.windowKind)
+                                                       resetAt: currentReset, windowKind: key.windowKind, metricID: key.metricID)
                     }
                     return key.resetAt == currentReset ? key : nil
                 })
-            } else if input.windowKind == .monthly, input.window.hasPercentageReading {
+            } else if input.permitsResetlessCrossings, input.window.hasPercentageReading {
                 // Without a provider boundary, rearm only after an observed
                 // reading falls below the threshold. Failed polls cannot rearm.
                 next = next.filter { key in
-                    if key.provider != input.provider || key.windowKind != input.windowKind { return true }
+                    if key.provider != input.provider || key.windowKind != input.windowKind || key.metricID != input.metricID { return true }
                     let bound = key.threshold == .warning ? warning : critical
                     return input.window.percentInt >= bound
                 }
@@ -304,7 +327,7 @@ enum AlertDecision {
         for input in inputs {
             guard input.visible else { continue }
             let resetAt = input.window.resetAt
-            guard resetAt != nil || input.windowKind == .monthly else { continue }
+            guard resetAt != nil || input.permitsResetlessCrossings else { continue }
             if !input.window.hasPercentageReading { continue }
             let pct = input.window.percentInt
 
@@ -315,10 +338,12 @@ enum AlertDecision {
                     provider: input.provider,
                     threshold: threshold,
                     resetAt: resetAt,
-                    windowKind: input.windowKind
+                    windowKind: input.windowKind,
+                    metricID: input.metricID
                 )
                 let alreadyCrossed = resetAt == nil
-                    ? next.contains { $0.provider == input.provider && $0.windowKind == input.windowKind && $0.threshold == threshold }
+                    ? next.contains { $0.provider == input.provider && $0.windowKind == input.windowKind
+                        && $0.metricID == input.metricID && $0.threshold == threshold }
                     : next.contains(key)
                 if !alreadyCrossed {
                     next.insert(key)
@@ -329,7 +354,9 @@ enum AlertDecision {
             // Build pulse line per provider that crossed any threshold this
             // tick — coalesces both providers into a single event when both
             // happen on the same usage update.
-            if newCrossings.contains(where: { $0.provider == input.provider && $0.windowKind == input.windowKind }) {
+            if !warmingProviders.contains(input.provider),
+               newCrossings.contains(where: { $0.provider == input.provider && $0.windowKind == input.windowKind
+                   && $0.metricID == input.metricID }) {
                 let sev: AlertEngine.Severity = pct >= critical
                     ? .critical
                     : (pct >= warning ? .warning : .none)

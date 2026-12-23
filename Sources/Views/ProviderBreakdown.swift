@@ -9,7 +9,7 @@ import SwiftUI
 //
 // One unified `PerModelBreakdown(provider:, metric:)` struct handles both
 // the usage page (tokens) and the cost page (dollars). The row layout is
-// identical between metrics so a metric swap (cost-page Cmd-click into
+// identical between metrics so a metric swap (cost-page chip click into
 // TOKENS style) doesn't reflow the column.
 //
 // Each row's bar carries TWO meanings via overlapping fills on a single
@@ -57,7 +57,7 @@ private func providerBrandColor(_ provider: AlertEngine.Provider) -> Color {
     switch provider {
     case .claude: return IslandColor.claude
     case .codex:  return IslandColor.codex
-    case .grok, .antigravity: return provider.color
+    case .grok, .antigravity, .muse: return provider.color
     }
 }
 
@@ -65,7 +65,7 @@ private func providerLowerLabel(_ provider: AlertEngine.Provider) -> String {
     switch provider {
     case .claude: return "Claude"
     case .codex:  return "Codex"
-    case .grok, .antigravity: return provider.name
+    case .grok, .antigravity, .muse: return provider.name
     }
 }
 
@@ -74,7 +74,7 @@ private func recentRows(for provider: AlertEngine.Provider, store: CostStore) ->
     switch provider {
     case .claude: return store.claude.recentByModel
     case .codex:  return store.codex.recentByModel
-    case .grok, .antigravity: return store.cost(for: provider).recentByModel
+    case .grok, .antigravity, .muse: return store.cost(for: provider).recentByModel
     }
 }
 
@@ -83,7 +83,7 @@ private func weekRowsList(for provider: AlertEngine.Provider, store: CostStore) 
     switch provider {
     case .claude: return store.claude.weekByModel
     case .codex:  return store.codex.weekByModel
-    case .grok, .antigravity: return store.cost(for: provider).weekByModel
+    case .grok, .antigravity, .muse: return store.cost(for: provider).weekByModel
     }
 }
 
@@ -197,7 +197,8 @@ struct PerModelBreakdown: View {
 
             if rows.isEmpty {
                 Spacer(minLength: 0)
-                Text(L10n.tr("no %@ activity in last 5h or this week", providerLowerLabel(provider)))
+                Text(provider == .muse ? L10n.tr("Muse Code local token history is not supported yet")
+                    : L10n.tr("no %@ activity in last 5h or this week", providerLowerLabel(provider)))
                     .font(Typography.caption)
                     .foregroundStyle(.white.opacity(0.4))
                 Spacer(minLength: 0)

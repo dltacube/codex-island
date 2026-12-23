@@ -46,6 +46,10 @@
 "Claude session expired" = "Claude 会话已过期";
 "Click to refresh now" = "点击立即刷新";
 "click to cycle" = "点击切换";
+"click chip to cycle" = "点击标签切换";
+"Next: %@" = "下一个：%@";
+"Click to expand." = "点击展开。";
+"Hover to peek usage. Click to expand." = "悬停预览用量。点击展开。";
 "Codex" = "Codex";
 "CodexIsland panel" = "CodexIsland 面板";
 "Compact" = "紧凑";
@@ -119,7 +123,6 @@
 "Target display" = "目标屏幕";
 "Target Display" = "目标屏幕";
 "Tint the island and pulse the peek pill when the selected usage window nears your limit." = "当所选周期的用量接近限额时，为岛和预览胶囊显示提醒效果。";
-"Tip: Command-click to cycle visualization" = "提示：Command 点击可切换可视化";
 "Today" = "今天";
 "Token counting" = "Token 统计";
 "Tokens" = "Token";
@@ -137,7 +140,6 @@
 "You" = "你";
 "Your AI usage limits, living in your notch." = "你的 AI 用量限额，住在 Mac 刘海里。";
 "Your language change will take effect after CodexIsland restarts." = "语言更改会在 CodexIsland 重启后生效。";
-"⌘-click to cycle" = "⌘ 点击切换";
 "⌘1 — pull real provider data" = "⌘1 — 拉取真实服务数据";
 "%@ (hidden)" = "%@（已隐藏）";
 "%@: %d percent of 5-hour window remaining" = "%@：5 小时窗口剩余 %d%%";
@@ -150,9 +152,6 @@
 "%@: %d percent of weekly window used" = "%@：已使用每周窗口的 %d%%";
 "%@: %d percent of weekly window used, %@" = "%@：已使用每周窗口的 %d%%，%@";
 "%@: no data for weekly window" = "%@：每周窗口暂无数据";
-"Click to expand. Command-click to cycle visualization." = "点击展开。Command 点击可切换可视化。";
-"Command-click to cycle visualization." = "Command 点击可切换可视化。";
-"Hover to peek usage. Click to expand. Command-click to cycle visualization." = "悬停预览用量。点击展开。Command 点击可切换可视化。";
 "Hover to show reset expiration details" = "悬停查看重置到期详情";
 "How often to refresh." = "刷新频率。";
 "Percentages" = "百分比";
@@ -407,3 +406,14 @@
 "Compact usage window" = "紧凑用量周期";
 "%@ compact usage window" = "%@ 紧凑用量周期";
 "Auto prefers 5-hour usage, then an available window. Explicit choices show unavailable if not reported. Applies to compact usage and alerts; expanded charts still show all windows. Claude monthly credit alerts remain active." = "自动优先显示 5 小时用量，其次显示其他可用周期。明确选择的周期未报告时显示无数据。应用于紧凑用量和提醒；展开图表仍显示全部周期。Claude 月度额度提醒仍然生效。";
+
+/* Muse Code subscription usage */
+"Open Muse Code" = "打开 Muse Code";
+"Sign in with Muse Code to connect your subscription." = "登录 Muse Code 以连接订阅。";
+"Open Muse Code and run /login, then refresh the connection." = "打开 Muse Code 并运行 /login，然后刷新连接。";
+"Could not read Muse Code usage. Check your CLI login, then refresh." = "无法读取 Muse Code 用量。请检查 CLI 登录状态后刷新。";
+"Finish Muse Code billing setup at dev.meta.ai." = "请在 dev.meta.ai 完成 Muse Code 账单设置。";
+"No active Muse Code subscription. API keys use separate pay-as-you-go billing." = "没有有效的 Muse Code 订阅。API 密钥采用单独的按量计费。";
+"Muse Code did not include usage limits in this response. Try again after using Muse Code." = "Muse Code 本次响应未提供用量限额。使用 Muse Code 后请重试。";
+"Muse Code local token history is not supported yet" = "暂不支持 Muse Code 的本地 token 历史记录";
+"Last reading - refresh failed" = "上次读数 - 刷新失败";

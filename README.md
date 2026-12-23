@@ -15,9 +15,10 @@
 > Your AI usage limits, living in your notch.
 
 CodexIsland is a native macOS overlay that turns the MacBook notch into a
-Dynamic-Island-style live activity for Claude Code and Codex usage limits. It
-sits quietly over the notch, peeks on hover with the 5-hour headline, and
-expands on click to show both providers' 5-hour and weekly windows with reset
+Dynamic-Island-style live activity for AI coding subscriptions. Choose up to two
+providers: Claude Code, Codex, Grok, Antigravity, or Muse Code. It
+sits quietly over the notch, peeks on hover with the selected quota, and
+expands on click to show the available usage windows with reset
 timing, chart controls, local-log cost estimates, and a year-at-a-glance usage
 history.
 
@@ -25,13 +26,15 @@ https://github.com/user-attachments/assets/195beeff-0f70-4d6b-8f3d-9f31d9c0b989
 
 
 The app is free, open source, unsigned, and local-first. It reads credentials
-already written by the Claude Code and Codex command-line tools, then calls only the
-providers' own usage endpoints.
+already written by the providers' command-line tools, then calls their own
+services to fetch subscription usage. See [provider connections](docs/PROVIDERS.md)
+for authentication details and data limitations.
 
 ## What it does
 
-- **Two providers, four windows.** Claude 5h + 7d and Codex 5h + 7d live in
-  one panel.
+- **Choose your providers.** Display one or two providers and the quota windows
+  their services report. Muse Code supports subscription usage and reset times;
+  local token history and cost estimates for Muse Code are not yet available.
 - **Notch-native overlay.** The compact state is a black pill aligned to the
   physical notch, drawn with continuous (squircle) corners that match the
   hardware. On non-notched displays it falls back to a configurable menu-bar
@@ -84,8 +87,9 @@ providers' own usage endpoints.
 - **Click-through outside the island.** The window ignores mouse events outside
   the visible silhouette so the menu bar and apps underneath still work.
 - **Five chart styles.** Rails, Ring, Grid, History, and Stepped. Pick the
-  default in Settings or Command-click the expanded panel to cycle. History
-  uses real readings recorded by CodexIsland during successful refreshes.
+  default in Settings or click the style chip in the panel footer to cycle.
+  History uses real readings recorded by CodexIsland during successful
+  refreshes.
 - **On-demand refresh.** Click `synced Xs ago` in the panel header to refetch
   immediately; the next scheduled poll re-arms from there.
 - **Cobalt glow + Low Power Mode.** A soft glow around the island signals an
@@ -191,9 +195,10 @@ the first peek. Opening Settings also triggers a fresh fetch.
 - Hover the notch to peek at the current 5-hour usage.
 - Click the island to expand the full panel.
 - Swipe horizontally on the panel (or use the indicator dots) to move between
-  **Usage**, **Cost**, and **Overview**.
+  **Usage**, **Cost**, and **Overview**. A mouse's horizontal wheel, or
+  Shift+wheel, does the same.
 - Move away to collapse it.
-- Command-click the expanded panel to cycle chart styles on the active screen
+- Click the style chip in the footer to cycle chart styles on the active screen
   (Usage cycles Rails/Ring/Grid/History/Stepped; Cost cycles
   USD/VALUE/TOKENS/TREND; Overview has one calendar view).
 - Click `synced Xs ago` in the panel header to refetch immediately.
@@ -335,6 +340,9 @@ Native app behavior:
   in `CLAUDE_CONFIG_DIR`), Codex session logs from `~/.codex/sessions/`, and
   OpenCode data from `~/.local/share/opencode/`. Aggregation happens entirely
   on-device — no log content is uploaded or shared anywhere.
+- Local usage also includes [T3 Code profiles](docs/PROVIDERS.md#local-usage-in-t3-code)
+  for Antigravity and Codex. CodexIsland reads the session directories directly
+  and skips links to directories it already scans.
 - Default Claude history discovery also includes locally mirrored Cowork
   session logs in `~/Library/Application Support/Claude/local-agent-mode-sessions/`.
   Captured usage is retained in
