@@ -19,35 +19,32 @@ final class WeeklyCardHistoryStore: ObservableObject {
             let result = await Task.detached(priority: .utility) {
                 let now = Date()
                 let openCode = UsageLedger.shared.retain(OpenCodeLogReader.scan(lookbackDays: nil),
-                                                        source: .openCode, now: now, observedAt: now)
+                                                        source: .openCode, now: now, observedAt: now, projection: .card)
                 var buckets: [IslandProvider: [DailyTokenBucket]] = [:]
                 var partial = Set<IslandProvider>()
                 var saveErrors: [IslandProvider: String] = [:]
                 let ledger = UsageLedger.shared
                 let claudeScan = ClaudeLogReader.incrementalScan(context: ledger.scanContext(source: .claude))
-                let claude = ledger.retain(claudeScan, source: .claude, now: now, observedAt: now)
+                let claude = ledger.retain(claudeScan, source: .claude, now: now, observedAt: now, projection: .card)
                 let codexScan = CodexLogReader.incrementalScan(context: ledger.scanContext(source: .codex))
-                let codex = ledger.retain(codexScan, source: .codex, now: now, observedAt: now)
-                buckets[.claude] = CostSummary.summarize(
-                    events: claude.events + openCode.events.filter { $0.provider == .claude },
-                    now: now, includeAllHistory: true, historicalDays: claude.historicalDays
-                ).dailyTokens
-                buckets[.codex] = CostSummary.summarize(
-                    events: codex.events + openCode.events.filter { $0.provider == .codex },
-                    now: now, includeAllHistory: true, historicalDays: codex.historicalDays
-                ).dailyTokens
-                saveErrors[.claude] = claude.saveError ?? openCode.saveError
-                saveErrors[.codex] = codex.saveError ?? openCode.saveError
+                let codex = ledger.retain(codexScan, source: .codex, now: now, observedAt: now, projection: .card)
+                for (provider, capture) in [(IslandProvider.claude, claude), (.codex, codex)] {
+                    let result = ledger.costResult(source: provider == .claude ? .claude : .codex,
+                                                   capture: capture, openCode: openCode, now: now, allHistory: true)
+                    buckets[provider] = result.cost.dailyTokens
+                    saveErrors[provider] = result.error
+                }
                 for provider in [IslandProvider.antigravity, .grok] {
                     let scan = provider == .antigravity
                         ? AntigravityLogReader.scan(lookbackDays: nil, now: now)
                         : GrokLogReader.scan(lookbackDays: nil, now: now)
                     let saved = UsageLedger.shared.retain(scan.events,
                                                           source: provider == .antigravity ? .antigravity : .grok,
-                                                          now: now, observedAt: now)
-                    buckets[provider] = CostSummary.summarize(events: saved.events, now: now, includeAllHistory: true,
-                                                            historicalDays: saved.historicalDays).dailyTokens
-                    saveErrors[provider] = saved.saveError
+                                                          now: now, observedAt: now, projection: .card)
+                    let result = ledger.costResult(source: provider == .antigravity ? .antigravity : .grok,
+                                                   capture: saved, now: now, allHistory: true)
+                    buckets[provider] = result.cost.dailyTokens
+                    saveErrors[provider] = result.error
                     if scan.notice?.hasPrefix("Some") == true { partial.insert(provider) }
                 }
                 return (buckets, partial, saveErrors)

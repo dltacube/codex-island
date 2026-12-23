@@ -85,15 +85,16 @@ final class CostStore: ObservableObject {
             connectedLoading.insert(provider)
             Task.detached(priority: .utility) { [weak self] in
                 let observedAt = Date()
-                var scan = provider == .antigravity
+                let scan = provider == .antigravity
                     ? AntigravityLogReader.scan(lookbackDays: nil)
                     : GrokLogReader.scan(lookbackDays: nil)
                 let saved = UsageLedger.shared.retain(scan.events,
                                                       source: provider == .antigravity ? .antigravity : .grok,
-                                                      observedAt: observedAt)
-                scan.events = saved.events
-                let cost = CostSummary.summarize(events: scan.events, historicalDays: saved.historicalDays)
-                await self?.commitLocal(cost, scan: scan, provider: provider, saveError: saved.saveError)
+                                                      observedAt: observedAt, projection: .dashboard)
+                let result = UsageLedger.shared.costResult(source: provider == .antigravity ? .antigravity : .grok,
+                                                           capture: saved)
+                await self?.commitLocal(result.cost, scan: scan, provider: provider, saveError: result.error,
+                                        hasEvents: result.hasEvents)
             }
         }
         // Only scan OpenCode when at least one provider will consume
@@ -103,7 +104,7 @@ final class CostStore: ObservableObject {
             openCodeTask = Task.detached(priority: .userInitiated) {
                 let observedAt = Date()
                 return UsageLedger.shared.retain(OpenCodeLogReader.scan(lookbackDays: nil),
-                                                 source: .openCode, observedAt: observedAt)
+                                                 source: .openCode, observedAt: observedAt, projection: .dashboard)
             }
         } else {
             openCodeTask = nil
@@ -117,10 +118,9 @@ final class CostStore: ObservableObject {
                 let observedAt = Date()
                 let ledger = UsageLedger.shared
                 let scan = ClaudeLogReader.incrementalScan(context: ledger.scanContext(source: .claude))
-                let saved = ledger.retain(scan, source: .claude, observedAt: observedAt)
-                let events = saved.events + (openCode?.events.filter { $0.provider == .claude } ?? [])
-                let cost = CostSummary.summarize(events: events, historicalDays: saved.historicalDays)
-                await self?.commitClaude(cost, saveError: saved.saveError ?? openCode?.saveError)
+                let saved = ledger.retain(scan, source: .claude, observedAt: observedAt, projection: .dashboard)
+                let result = ledger.costResult(source: .claude, capture: saved, openCode: openCode)
+                await self?.commitClaude(result.cost, saveError: result.error)
             }
         }
         if !codexLoading {
@@ -130,21 +130,21 @@ final class CostStore: ObservableObject {
                 let observedAt = Date()
                 let ledger = UsageLedger.shared
                 let scan = CodexLogReader.incrementalScan(context: ledger.scanContext(source: .codex))
-                let saved = ledger.retain(scan, source: .codex, observedAt: observedAt)
-                let events = saved.events + (openCode?.events.filter { $0.provider == .codex } ?? [])
-                let cost = CostSummary.summarize(events: events, historicalDays: saved.historicalDays)
-                await self?.commitCodex(cost, saveError: saved.saveError ?? openCode?.saveError)
+                let saved = ledger.retain(scan, source: .codex, observedAt: observedAt, projection: .dashboard)
+                let result = ledger.costResult(source: .codex, capture: saved, openCode: openCode)
+                await self?.commitCodex(result.cost, saveError: result.error)
             }
         }
     }
 
-    private func commitLocal(_ cost: ProviderCost, scan: LocalCostScan, provider: IslandProvider, saveError: String?) {
+    private func commitLocal(_ cost: ProviderCost, scan: LocalCostScan, provider: IslandProvider, saveError: String?, hasEvents: Bool) {
         connectedLoading.remove(provider)
         historySaveErrors[provider] = saveError
-        localNotices[provider] = saveError ?? scan.notice
-        if scan.unreadableFiles > 0 && scan.events.isEmpty { return }
+        let notice = hasEvents && scan.unreadableFiles == 0 && scan.skippedRecords == 0 ? nil : scan.notice
+        localNotices[provider] = saveError ?? notice
+        if scan.unreadableFiles > 0 && !hasEvents { return }
         var displayed = cost
-        if scan.events.isEmpty {
+        if !hasEvents {
             displayed.today = .unavailable(label: displayed.today.label, reason: scan.notice ?? "No local usage records yet")
             displayed.month = .unavailable(label: displayed.month.label, reason: scan.notice ?? "No local usage records yet")
         }

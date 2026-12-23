@@ -48,6 +48,15 @@ enum PricingCatalog {
         return models[canonical]
     }
 
+    static func summaryKey() throws -> Data {
+        lock.lock()
+        let current = models
+        lock.unlock()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        return try encoder.encode(current)
+    }
+
     static var lastFetched: Date? {
         lock.lock()
         defer { lock.unlock() }

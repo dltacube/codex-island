@@ -7,10 +7,13 @@ final class UsageLedger {
         case claude, codex, openCode, grok, antigravity
     }
 
+    enum Projection { case full, dashboard, card }
+
     struct Snapshot {
         let events: [TokenEvent]
         let saveError: String?
         var historicalDays: [HistoricalUsageDay] = []
+        var input: CostInput?
     }
 
     struct HistoricalBatch {
@@ -34,34 +37,35 @@ final class UsageLedger {
     let url: URL
     private let lock = NSLock()
     private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-    static let historyQuery = """
+    private static let historySelection = """
         SELECT record_id, provider, timestamp, model, input_tokens, output_tokens,
                cache_creation_tokens, cache_read_tokens
-        FROM usage_events WHERE source=? ORDER BY timestamp, record_id
+        FROM usage_events WHERE source=?
         """
+    static let historyQuery = historySelection + " ORDER BY timestamp, record_id"
 
     init(url: URL = UsageLedger.defaultURL) {
         self.url = url
     }
 
     func retain(_ events: [TokenEvent], source: Source, now: Date = Date(), observedAt: Date? = nil,
-                insertOnly: Bool = false) -> Snapshot {
+                insertOnly: Bool = false, projection: Projection = .full) -> Snapshot {
         retain(events, source: source, now: now, observedAt: observedAt,
                insertOnly: insertOnly, sourceFiles: nil, changedFileIdentities: nil,
-               sourceScanComplete: false)
+               sourceScanComplete: false, projection: projection)
     }
 
     func retain(_ scan: UsageSourceScan, source: Source, now: Date = Date(), observedAt: Date? = nil,
-                insertOnly: Bool = false) -> Snapshot {
+                insertOnly: Bool = false, projection: Projection = .full) -> Snapshot {
         retain(scan.events, source: source, now: now, observedAt: observedAt,
                insertOnly: insertOnly, sourceFiles: scan.files,
-               changedFileIdentities: scan.changedFileIdentities, sourceScanComplete: scan.isComplete)
+               changedFileIdentities: scan.changedFileIdentities, sourceScanComplete: scan.isComplete, projection: projection)
     }
 
     private func retain(_ events: [TokenEvent], source: Source, now: Date, observedAt: Date?,
                         insertOnly: Bool, sourceFiles: [UsageSourceFile]?,
                         changedFileIdentities: Set<String>?,
-                        sourceScanComplete: Bool) -> Snapshot {
+                        sourceScanComplete: Bool, projection: Projection) -> Snapshot {
         lock.lock()
         defer { lock.unlock() }
         let incoming = Self.records(events, now: now)
@@ -82,8 +86,7 @@ final class UsageLedger {
                (try? Self.sourceFilesChanged(sourceFiles, source: source,
                                              removeMissing: sourceScanComplete,
                                              database: database)) == false {
-                return Snapshot(events: try Self.read(source: source, database: database), saveError: nil,
-                                historicalDays: try Self.readHistoricalDays(source: source, database: database))
+                return try projectedSnapshot(source, now, projection, database)
             }
             try Self.execute(database, "BEGIN IMMEDIATE")
             do {
@@ -111,8 +114,7 @@ final class UsageLedger {
                 try? Self.execute(database, "ROLLBACK")
                 throw error
             }
-            return Snapshot(events: try Self.read(source: source, database: database), saveError: nil,
-                            historicalDays: try Self.readHistoricalDays(source: source, database: database))
+            return try projectedSnapshot(source, now, projection, database)
         } catch {
             // A failed write must not hide either the previously saved history or this scan.
             let saved = database.flatMap { try? Self.read(source: source, database: $0) } ?? []
@@ -781,10 +783,14 @@ final class UsageLedger {
         }
     }
 
-    private static func read(source: Source, database: OpaquePointer) throws -> [TokenEvent] {
-        let statement = try statement(database, historyQuery)
+    private static func read(source: Source, database: OpaquePointer,
+                             from: Date = .distantPast, until: Date = .distantFuture) throws -> [TokenEvent] {
+        let query = historySelection + " AND timestamp>=? AND timestamp<? ORDER BY timestamp, record_id"
+        let statement = try statement(database, query)
         defer { sqlite3_finalize(statement) }
         try bind(source.rawValue, at: 1, to: statement)
+        sqlite3_bind_double(statement, 2, from.timeIntervalSince1970)
+        sqlite3_bind_double(statement, 3, until.timeIntervalSince1970)
         var events: [TokenEvent] = []
         while true {
             let status = sqlite3_step(statement)
@@ -803,5 +809,212 @@ final class UsageLedger {
                                      cacheReadTokens: Int(sqlite3_column_int64(statement, 7)),
                                      recordID: "ledger:\(String(cString: key))"))
         }
+    }
+}
+
+// Derived data lives beside the archive so changes made by recovery, another
+// process or an older app invalidate the same dates in the writer's transaction.
+extension UsageLedger {
+    struct ModelCounts: Codable {
+        var input = 0, output = 0, creation = 0, reads = 0
+    }
+
+    struct Day: Codable {
+        var models: [String: ModelCounts] = [:]
+        var dollars = 0.0
+        var unpriced = 0
+
+        mutating func add(_ event: TokenEvent) {
+            var counts = models[event.model] ?? ModelCounts()
+            counts.input += event.inputTokens
+            counts.output += event.outputTokens
+            counts.creation += event.cacheCreationTokens
+            counts.reads += event.cacheReadTokens
+            models[event.model] = counts
+            // Preserve the original order of floating-point additions, including OpenCode last.
+            dollars += Pricing.cost(for: event)
+            if !Pricing.isKnown(event.model) {
+                unpriced += event.inputTokens + event.outputTokens + event.cacheCreationTokens + event.cacheReadTokens
+            }
+        }
+
+        func bucket(_ date: Date) -> DailyTokenBucket {
+            var billable = 0, cache = 0
+            for counts in models.values {
+                billable += counts.input + counts.output
+                cache += counts.creation + counts.reads
+            }
+            return DailyTokenBucket(dayStart: date, tokens: billable + cache, billableTokens: billable,
+                                    dollars: dollars, unpricedTokens: unpriced, recoveredTokens: 0)
+        }
+    }
+
+    struct CostInput {
+        let now: Date
+        let events: [TokenEvent]
+        let closed: [DailyTokenBucket]
+        let recovered: [DailyTokenBucket]
+        let rebuilt: Int
+        let hasEvents: Bool
+    }
+
+    private static func prepareDays(_ db: OpaquePointer) throws {
+        try execute(db, """
+            CREATE TABLE IF NOT EXISTS cost_days (
+                provider TEXT, day INTEGER, payload TEXT NOT NULL, PRIMARY KEY(provider,day)
+            ) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS cost_rollups (
+                provider TEXT PRIMARY KEY, revision TEXT NOT NULL, through_day INTEGER NOT NULL
+            ) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS cost_changes (
+                provider TEXT, stamp REAL, PRIMARY KEY(provider,stamp)
+            ) WITHOUT ROWID;
+            """)
+        for (action, rows) in [("INSERT", ["NEW"]), ("UPDATE", ["OLD", "NEW"]), ("DELETE", ["OLD"])] {
+            let marks = rows.map { row in
+                """
+                INSERT INTO cost_changes SELECT \(row).provider,\(row).timestamp FROM cost_rollups
+                    WHERE provider=\(row).provider AND through_day>\(row).timestamp ON CONFLICT DO NOTHING;
+                """
+            }.joined(separator: "\n")
+            try execute(db, """
+                CREATE TRIGGER IF NOT EXISTS cost_mark_\(action) AFTER \(action) ON usage_events
+                BEGIN \(marks) END
+                """)
+        }
+    }
+
+    private func projectedSnapshot(_ source: Source, _ now: Date, _ projection: Projection,
+                                   _ db: OpaquePointer) throws -> Snapshot {
+        if projection != .full {
+            // The primary provider reads its OpenCode rows in the same snapshot.
+            if source == .openCode { return Snapshot(events: [], saveError: nil) }
+            do {
+                try Self.execute(db, "BEGIN IMMEDIATE")
+                let input = try costInput(source: source, now: now, allHistory: projection == .card, db: db)
+                try Self.execute(db, "COMMIT")
+                return Snapshot(events: [], saveError: nil, input: input)
+            } catch {
+                // Capture already committed. An unavailable cache must never hide the archive.
+                try? Self.execute(db, "ROLLBACK")
+            }
+        }
+        return Snapshot(events: try Self.read(source: source, database: db), saveError: nil,
+                        historicalDays: try Self.readHistoricalDays(source: source, database: db))
+    }
+
+    private func costInput(source: Source, now: Date, allHistory: Bool, db: OpaquePointer) throws -> CostInput {
+        guard let provider = TokenEvent.Provider(rawValue: source.rawValue) else { throw StorageError.record }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        let today = calendar.startOfDay(for: now)
+        let month = calendar.date(from: calendar.dateComponents([.year, .month], from: today)) ?? today
+        let liveStart = allHistory ? today : min(month, now.addingTimeInterval(-7 * 86400))
+        let prices = try PricingCatalog.summaryKey()
+        let revision = "1:\(calendar.timeZone.identifier):\(TimeZone.timeZoneDataVersion):\(SHA256.hash(data: prices))"
+        try Self.prepareDays(db)
+        let name = source.rawValue
+        func query(_ sql: String) throws -> OpaquePointer {
+            let stmt = try Self.statement(db, sql)
+            do { try Self.bind(name, at: 1, to: stmt) }
+            catch { sqlite3_finalize(stmt); throw error }
+            return stmt
+        }
+        func run(_ sql: String, _ values: [String] = []) throws {
+            let stmt = try query(sql)
+            defer { sqlite3_finalize(stmt) }
+            for (i, value) in values.enumerated() { try Self.bind(value, at: Int32(i + 2), to: stmt) }
+            guard sqlite3_step(stmt) == SQLITE_DONE else { throw StorageError.database }
+        }
+        func events(_ start: Date, _ end: Date) throws -> [TokenEvent] {
+            var result = try Self.read(source: source, database: db, from: start, until: end)
+            if source == .claude || source == .codex {
+                result += try Self.read(source: .openCode, database: db, from: start, until: end)
+                    .filter { $0.provider == provider }
+            }
+            return result
+        }
+        let meta = try query("SELECT revision,through_day FROM cost_rollups WHERE provider=?")
+        var through: Date?
+        if sqlite3_step(meta) == SQLITE_ROW, let key = sqlite3_column_text(meta, 0),
+           String(cString: key) == revision {
+            through = Date(timeIntervalSince1970: sqlite3_column_double(meta, 1))
+        }
+        sqlite3_finalize(meta)
+        if through.map({ $0 > today }) ?? true {
+            try run("DELETE FROM cost_days WHERE provider=?")
+            through = nil
+        }
+        let start = through ?? Date.distantPast
+        var dirty = Set<Date>()
+        let changes = try query("SELECT stamp FROM cost_changes WHERE provider=? AND stamp<?")
+        sqlite3_bind_double(changes, 2, start.timeIntervalSince1970)
+        var status = sqlite3_step(changes)
+        while status == SQLITE_ROW {
+            dirty.insert(calendar.startOfDay(for: Date(timeIntervalSince1970: sqlite3_column_double(changes, 0))))
+            status = sqlite3_step(changes)
+        }
+        sqlite3_finalize(changes)
+        guard status == SQLITE_DONE else { throw StorageError.database }
+
+        var days: [Date: Day] = [:]
+        for date in dirty {
+            guard let next = calendar.date(byAdding: .day, value: 1, to: date) else { throw StorageError.record }
+            try run("DELETE FROM cost_days WHERE provider=? AND day=?", [String(Int(date.timeIntervalSince1970))])
+            for event in try events(date, next) { days[date, default: Day()].add(event) }
+        }
+        if start < today {
+            for event in try events(start, today) {
+                days[calendar.startOfDay(for: event.timestamp), default: Day()].add(event)
+            }
+            try run("INSERT OR REPLACE INTO cost_rollups VALUES (?,?,?)",
+                    [revision, String(Int(today.timeIntervalSince1970))])
+        }
+        for (date, day) in days {
+            let json = String(decoding: try JSONEncoder().encode(day), as: UTF8.self)
+            try run("INSERT INTO cost_days VALUES (?,?,?)", [String(Int(date.timeIntervalSince1970)), json])
+        }
+        if start < today || !dirty.isEmpty {
+            try run("DELETE FROM cost_changes WHERE provider=? AND stamp<CAST(? AS REAL)",
+                    [String(today.timeIntervalSince1970)])
+        }
+        let historical = try Self.readHistoricalDays(source: source, database: db)
+        let year = calendar.date(from: calendar.dateComponents([.year], from: today)) ?? today
+        let fortnight = calendar.date(byAdding: .day, value: -13, to: today) ?? today
+        let firstDay = allHistory || !historical.isEmpty ? Date.distantPast : min(year, fortnight)
+        let rows = try query("SELECT day,payload FROM cost_days WHERE provider=? AND day>=? ORDER BY day")
+        sqlite3_bind_double(rows, 2, firstDay.timeIntervalSince1970)
+        defer { sqlite3_finalize(rows) }
+        var closed: [DailyTokenBucket] = []
+        while true {
+            let step = sqlite3_step(rows)
+            if step == SQLITE_DONE { break }
+            guard step == SQLITE_ROW, let text = sqlite3_column_text(rows, 1) else { throw StorageError.database }
+            let day = try JSONDecoder().decode(Day.self, from: Data(String(cString: text).utf8))
+            closed.append(day.bucket(Date(timeIntervalSince1970: sqlite3_column_double(rows, 0))))
+        }
+        let live = try events(liveStart, .distantFuture)
+        var recovered: [DailyTokenBucket] = []
+        if !historical.isEmpty {
+            let totals = Dictionary(uniqueKeysWithValues: closed.map { ($0.dayStart, $0) })
+            for day in historical {
+                let a = day.intervalStart, b = day.intervalEnd
+                if b <= today, let interval = calendar.dateInterval(of: .day, for: a),
+                   interval.start == a, interval.end == b {
+                    let total = totals[a]
+                    if let bucket = day.supplement(observed: total?.tokens ?? 0, billable: total?.billableTokens ?? 0,
+                                                   calendar: calendar) {
+                        recovered.append(bucket)
+                    }
+                } else {
+                    // Imported days can use a different UTC offset or span a DST transition.
+                    let observed = try events(a, b).filter { $0.timestamp <= now }
+                    recovered += HistoricalUsageDay.supplements([day], events: observed, calendar: calendar)
+                }
+            }
+        }
+        guard try PricingCatalog.summaryKey() == prices else { throw StorageError.record }
+        return CostInput(now: now, events: live, closed: closed, recovered: recovered, rebuilt: days.count,
+                         hasEvents: try Self.hasEvents(source: source, database: db))
     }
 }

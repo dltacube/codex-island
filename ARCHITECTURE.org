@@ -131,3 +131,37 @@ notifications on failed reads until a successful snapshot or context change.
 incremental Claude and Codex scans. T3 copies keep per-rollout ordinals.
 Run =bash scripts/run-tests.sh= for migration, cross-file deduplication,
 T3 aliases, retained counts, placement and provider tests.
+
+* Daily cost history and live windows
+
+=CostStore.refresh= asks =UsageLedger.retain= for the dashboard projection.
+=WeeklyCardHistoryStore.refresh= requests the card projection and uses only
+=dailyTokens=. Both capture OpenCode first. The primary provider reads its own
+rows followed by matching OpenCode rows, preserving floating-point addition
+order. Recovery, exports and ordinary callers retain full event access.
+
+=UsageLedger.swift= commits capture before maintaining the optional SQLite
+cache. =cost_days= holds closed local dates with model-level input, output,
+cache creation and cache read counts, plus ordered daily API-equivalent
+dollars and unpriced token counts. =cost_rollups.through_day= is the exclusive
+boundary. Insert, update and delete triggers record old and new affected
+timestamps in =cost_changes= inside the writer transaction. This also covers
+older writers and recovery imports. Reopening refreshes dirty dates, closes
+newly completed days and clears processed marks in a single transaction.
+A time zone, zone database or catalog change, or a backwards date change,
+rebuilds the affected provider. Bump the revision in =costInput= if changing
+embedded prices or pricing semantics. The archive remains at schema version
+one and retains all event IDs. Cache failures use the full reader.
+
+=CostSummary.swift= consumes the cached days for the calendar and month
+sparkline. The dashboard still reads events from the earlier of month start
+and seven days ago to preserve exact monthly addition order and rolling model
+windows. The card reads today's events. Imported historical totals remain
+separate. =HistoricalUsageDay= subtracts matching observed counts, using
+the actual interval for dates that cross local day boundaries.
+
+Run =bash scripts/test-usage-ledger.sh= and =bash scripts/run-tests.sh=.
+Fixtures compare full and bounded reads, including previous years, corrected
+and late events, OpenCode, rollover, recovered totals, pricing and fallback.
+Rollback can use the prior executable with the current ledger. Do not restore
+an older database over newer captures.

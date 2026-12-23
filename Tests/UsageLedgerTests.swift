@@ -99,6 +99,55 @@ struct UsageLedgerTests {
 
     private enum TestError: Error { case database }
 
+    static func checkDailyCache(root: URL, recovered: HistoricalUsageDay) throws {
+        let url = root.appendingPathComponent("daily.sqlite3")
+        let ledger = UsageLedger(url: url)
+        let ancient = now.addingTimeInterval(-410 * 86400)
+        let prior = now.addingTimeInterval(-60 * 86400)
+        let yesterday = now.addingTimeInterval(-86400)
+        let rows = [event("old", date: ancient), event("move", date: prior),
+                    event("recent", date: yesterday), event("live", date: now),
+                    event("overlap", date: recovered.intervalStart.addingTimeInterval(100))]
+        _ = ledger.retain(rows, source: .claude, now: now)
+        _ = ledger.retain([event("extra", date: yesterday), event("other", provider: .codex, date: prior)],
+                          source: .openCode, now: now)
+        try ledger.importHistoricalDays([recovered], capturedAt: now)
+        func compare(_ message: String, at date: Date = now, card: Bool = false) throws -> UsageLedger.CostInput {
+            let other = UsageLedger(url: url)
+            let full = try other.savedSnapshot(source: .claude)
+            let open = try other.savedSnapshot(source: .openCode)
+            let reference = CostSummary.summarize(events: full.events + open.events.filter { $0.provider == .claude },
+                now: date, includeAllHistory: card, historicalDays: full.historicalDays)
+            let saved = other.retain([], source: .claude, now: date, projection: card ? .card : .dashboard)
+            guard let input = saved.input else { throw TestError.database }
+            let result = other.costResult(source: .claude, capture: saved, now: date, allHistory: card)
+            expect(saved.saveError == nil && result.error == nil && result.hasEvents
+                   && String(reflecting: result.cost.dailyTokens) == String(reflecting: reference.dailyTokens)
+                   && (card || String(reflecting: result.cost) == String(reflecting: reference)), message)
+            return input
+        }
+        let first = try compare("dashboard matches full history, OpenCode and recovered usage")
+        expect(first.events.count == 3 && first.rebuilt == 4, "bootstrap bounds live reads to active periods")
+        let card = try compare("reopened all-time card includes older years", card: true)
+        expect(card.events.count == 1 && card.rebuilt == 0, "a card reads only today's raw rows after bootstrap")
+        _ = ledger.retain([event("move", input: 999, date: yesterday)], source: .claude, now: now)
+        let moved = try compare("moving a corrected event clears its old date", card: true)
+        expect(moved.rebuilt == 1, "only the nonempty destination needs a new summary")
+        _ = ledger.retain([event("late", date: prior)], source: .claude, now: now)
+        expect(try compare("late insertion rebuilds an empty date").rebuilt == 1, "late write touches one day")
+        let next = now.addingTimeInterval(86400)
+        expect(try compare("midnight closes the preceding day", at: next).rebuilt == 1, "midnight only adds one day")
+        _ = try compare("clock rollback excludes future events", at: yesterday, card: true)
+        let rates = CatalogRates(displayName: nil, inputPerMillion: 19, outputPerMillion: 40,
+                                 cacheCreationPerMillion: 2, cacheReadPerMillion: 1)
+        PricingCatalog.install(models: ["claude-sonnet-4-6": rates], fetchedAt: now)
+        expect(try compare("catalog changes reprice archived days").rebuilt > 1, "price change invalidates cache")
+        try execute(url, sql: "UPDATE cost_days SET payload='broken'")
+        let fallback = ledger.retain([], source: .claude, now: now, projection: .dashboard)
+        expect(fallback.input == nil && fallback.events.count == rows.count + 1 && fallback.saveError == nil,
+               "broken derived data falls back to all saved events without losing capture")
+    }
+
     static func main() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("usage-ledger-tests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -504,6 +553,7 @@ struct UsageLedgerTests {
                                              historicalDays: [historicalDay])
         expect(clockSafe.dailyTokens.reduce(0) { $0 + $1.tokens } == 1000,
                "excluded future events cannot suppress a recovered aggregate")
+        try checkDailyCache(root: root, recovered: historicalDay)
         print("PASS: \(checks) usage-ledger checks")
     }
 }

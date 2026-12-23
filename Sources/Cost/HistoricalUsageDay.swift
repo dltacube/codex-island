@@ -50,14 +50,21 @@ struct HistoricalUsageDay: Codable {
                 observedBillable[index] += event.inputTokens + event.outputTokens
             }
             for (index, day) in saved.enumerated() {
-                let remainder = max(0, day.tokensIncludingCache - observed[index])
-                guard remainder > 0, let displayDay = day.displayDay(calendar: calendar) else { continue }
-                let billable = min(remainder, max(0, day.inputPlusOutputTokens - observedBillable[index]))
-                // A daily snapshot has no model or per-call timing. Preserve its original date and leave its API value unpriced.
-                output.append(DailyTokenBucket(dayStart: displayDay, tokens: remainder, billableTokens: billable,
-                                               dollars: 0, unpricedTokens: remainder, recoveredTokens: remainder))
+                if let bucket = day.supplement(observed: observed[index], billable: observedBillable[index],
+                                               calendar: calendar) {
+                    output.append(bucket)
+                }
             }
         }
         return output
+    }
+
+    func supplement(observed: Int, billable: Int, calendar: Calendar) -> DailyTokenBucket? {
+        let remainder = max(0, tokensIncludingCache - observed)
+        guard remainder > 0, let date = displayDay(calendar: calendar) else { return nil }
+        // Recovered totals have no per-call timing or model price.
+        return DailyTokenBucket(dayStart: date, tokens: remainder,
+                                billableTokens: min(remainder, max(0, inputPlusOutputTokens - billable)),
+                                dollars: 0, unpricedTokens: remainder, recoveredTokens: remainder)
     }
 }

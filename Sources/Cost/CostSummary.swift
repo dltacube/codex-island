@@ -9,20 +9,21 @@ import Foundation
 /// injectable so the window boundaries are testable.
 enum CostSummary {
     static func summarize(events: [TokenEvent], now: Date = Date(), includeAllHistory: Bool = false,
-                          historicalDays: [HistoricalUsageDay] = []) -> ProviderCost {
+                          historicalDays: [HistoricalUsageDay] = [], closed: [DailyTokenBucket]? = nil,
+                          supplements: [DailyTokenBucket]? = nil) -> ProviderCost {
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = .current
         let startOfDay = cal.startOfDay(for: now)
         let monthStart = cal.date(from: cal.dateComponents([.year, .month], from: now)) ?? startOfDay
         let currentHour = cal.dateComponents([.hour], from: now).hour ?? 0
         let currentDay = (cal.dateComponents([.day], from: now).day ?? 1) - 1
-        let recovered = HistoricalUsageDay.supplements(historicalDays, events: events.filter { $0.timestamp <= now }, calendar: cal)
+        let recovered = supplements ?? HistoricalUsageDay.supplements(historicalDays, events: events.filter { $0.timestamp <= now }, calendar: cal)
         var historyDays = localHistoryDays(now: now)
         let earliestEvent = events.lazy.filter({
             $0.timestamp <= now && $0.inputTokens + $0.outputTokens + $0.cacheCreationTokens + $0.cacheReadTokens > 0
         }).map(\.timestamp).min()
         let earliestRecovered = recovered.filter { $0.dayStart <= now }.map(\.dayStart).min()
-        if includeAllHistory, let earliest = [earliestEvent, earliestRecovered].compactMap({ $0 }).min() {
+        if includeAllHistory, let earliest = [earliestEvent, earliestRecovered, closed?.first?.dayStart].compactMap({ $0 }).min() {
             let recordedDays = (cal.dateComponents([.day], from: cal.startOfDay(for: earliest), to: startOfDay).day ?? 0) + 1
             historyDays = max(historyDays, recordedDays)
         }
@@ -73,6 +74,18 @@ enum CostSummary {
         // problem (5h ⊂ today ⊂ month), but adding weekly broke the
         // assumption — keep the broader guard.
         let earliestStart = min(monthStart, weekStart, historyStart)
+        for bucket in closed ?? [] where bucket.dayStart >= historyStart {
+            guard let index = cal.dateComponents([.day], from: historyStart, to: bucket.dayStart).day,
+                  historyTokenBuckets.indices.contains(index) else { continue }
+            historyTokenBuckets[index] = bucket.tokens
+            historyBillableBuckets[index] = bucket.billableTokens
+            historyDollarBuckets[index] = bucket.dollars ?? 0
+            historyUnpricedBuckets[index] = bucket.unpricedTokens ?? 0
+            if bucket.dayStart >= monthStart {
+                let day = cal.component(.day, from: bucket.dayStart) - 1
+                if dailyBuckets.indices.contains(day) { dailyBuckets[day] = bucket.dollars ?? 0 }
+            }
+        }
         for event in events {
             guard event.timestamp >= earliestStart, event.timestamp <= now else { continue }
             let cost = Pricing.cost(for: event)
@@ -85,7 +98,7 @@ enum CostSummary {
             let tokens = billable + event.cacheCreationTokens + event.cacheReadTokens
             let isUnpriced = tokens > 0 && !Pricing.isKnown(event.model)
 
-            if event.timestamp >= historyStart {
+            if event.timestamp >= historyStart, closed == nil || event.timestamp >= startOfDay {
                 let eventDay = cal.startOfDay(for: event.timestamp)
                 let dayOffset = cal.dateComponents([.day], from: historyStart, to: eventDay).day ?? -1
                 if historyTokenBuckets.indices.contains(dayOffset) {
@@ -103,8 +116,10 @@ enum CostSummary {
                 monthDollars += cost
                 monthTokens += tokens
                 monthBillable += billable
-                let day = (cal.dateComponents([.day], from: event.timestamp).day ?? 1) - 1
-                if day < dailyBuckets.count { dailyBuckets[day] += cost }
+                if closed == nil || event.timestamp >= startOfDay {
+                    let day = (cal.dateComponents([.day], from: event.timestamp).day ?? 1) - 1
+                    if day < dailyBuckets.count { dailyBuckets[day] += cost }
+                }
                 if isUnpriced { monthUnknown.insert(event.model) }
             }
 
@@ -307,5 +322,34 @@ enum CostSummary {
         var sum = 0.0
         for v in values { sum += v; out.append(sum) }
         return out
+    }
+}
+
+extension UsageLedger {
+    // Only the card's daily buckets are requested in all-history mode.
+    func costResult(source: Source, capture: Snapshot, openCode: Snapshot? = nil,
+                    now: Date = Date(), allHistory: Bool = false)
+        -> (cost: ProviderCost, error: String?, hasEvents: Bool) {
+        var error = capture.saveError ?? openCode?.saveError
+        if error == nil, let input = capture.input {
+            let cost = CostSummary.summarize(events: input.events, now: input.now, includeAllHistory: allHistory,
+                                             closed: input.closed, supplements: input.recovered)
+            return (cost, nil, input.hasEvents)
+        }
+        // A failed capture already includes unsaved events. Read the other
+        // source normally so an unavailable optimization never hides history.
+        func full(_ saved: Snapshot, _ kind: Source) -> Snapshot {
+            if saved.saveError != nil { return saved }
+            do { return try savedSnapshot(source: kind) }
+            catch {
+                return Snapshot(events: [], saveError: Self.saveErrorMessage)
+            }
+        }
+        let primary = capture.input == nil ? capture : full(capture, source)
+        let extra = openCode.map { full($0, .openCode) }
+        error = error ?? primary.saveError ?? extra?.saveError
+        let events = primary.events + (extra?.events.filter { $0.provider.rawValue == source.rawValue } ?? [])
+        return (CostSummary.summarize(events: events, now: now, includeAllHistory: allHistory,
+                                      historicalDays: primary.historicalDays), error, !events.isEmpty)
     }
 }
